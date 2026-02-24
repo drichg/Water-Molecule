@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Water Molecule Simulation</title>
+  <style>
+    :root {
+      --bg1: #07121f;
+      --bg2: #0f2d47;
+      --panel: rgba(255, 255, 255, 0.08);
+      --text: #ecf6ff;
+      --accent: #7dd3fc;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      color: var(--text);
+      font-family: "Avenir Next", Avenir, "Segoe UI", sans-serif;
+      background:
+        radial-gradient(1200px 600px at 20% -20%, #1c4f78 0%, transparent 50%),
+        radial-gradient(900px 500px at 110% 120%, #113759 0%, transparent 55%),
+        linear-gradient(150deg, var(--bg1), var(--bg2));
+      display: grid;
+      grid-template-rows: auto 1fr;
+      gap: 10px;
+      padding: 12px;
+    }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 14px;
+      align-items: center;
+      background: var(--panel);
+      backdrop-filter: blur(8px);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      border-radius: 12px;
+      padding: 10px 12px;
+    }
+
+    .group { display: flex; align-items: center; gap: 8px; }
+
+    label { font-size: 0.92rem; }
+
+    input[type="range"] { width: 140px; }
+
+    button {
+      border: 1px solid rgba(255, 255, 255, 0.3);
+      background: rgba(255, 255, 255, 0.1);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 6px 10px;
+      cursor: pointer;
+      font-weight: 600;
+    }
+
+    button:hover { background: rgba(255, 255, 255, 0.16); }
+
+    .hint {
+      margin-left: auto;
+      font-size: 0.86rem;
+      opacity: 0.86;
+    }
+
+    canvas {
+      width: 100%;
+      height: calc(100vh - 100px);
+      border-radius: 12px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(0, 0, 0, 0.2);
+      box-shadow: inset 0 0 50px rgba(0, 0, 0, 0.25);
+    }
+  </style>
+</head>
+<body>
+  <div class="controls">
+    <div class="group">
+      <label for="count">Molecules</label>
+      <input id="count" type="range" min="20" max="180" step="1" value="90" />
+      <span id="countValue">90</span>
+    </div>
+
+    <div class="group">
+      <label for="temp">Temperature</label>
+      <input id="temp" type="range" min="0.2" max="3" step="0.05" value="1.2" />
+      <span id="tempValue">1.20</span>
+    </div>
+
+    <button id="reset">Reset</button>
+    <button id="pause">Pause</button>
+
+    <span class="hint">Red = Oxygen, White = Hydrogens</span>
+  </div>
+
+  <canvas id="sim"></canvas>
+
+  <script>
+    const canvas = document.getElementById("sim");
+    const ctx = canvas.getContext("2d");
+
+    const countInput = document.getElementById("count");
+    const countValue = document.getElementById("countValue");
+    const tempInput = document.getElementById("temp");
+    const tempValue = document.getElementById("tempValue");
+    const resetBtn = document.getElementById("reset");
+    const pauseBtn = document.getElementById("pause");
+
+    const TAU = Math.PI * 2;
+    const O_RADIUS = 5;
+    const H_RADIUS = 3;
+    const BOND_LEN = 10;
+    const BOND_ANGLE = 52 * Math.PI / 180;
+
+    let width = 0;
+    let height = 0;
+    let molecules = [];
+    let targetCount = Number(countInput.value);
+    let temperature = Number(tempInput.value);
+    let paused = false;
+
+    function resize() {
+      const dpr = Math.max(1, window.devicePixelRatio || 1);
+      const cssW = canvas.clientWidth;
+      const cssH = canvas.clientHeight;
+      canvas.width = Math.floor(cssW * dpr);
+      canvas.height = Math.floor(cssH * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      width = cssW;
+      height = cssH;
+    }
+
+    function rand(min, max) {
+      return min + Math.random() * (max - min);
+    }
+
+    function initMolecules(n) {
+      molecules = [];
+      const cols = Math.ceil(Math.sqrt(n));
+      const rows = Math.ceil(n / cols);
+      const sx = width / (cols + 1);
+      const sy = height / (rows + 1);
+
+      for (let i = 0; i < n; i++) {
+        const cx = i % cols;
+        const cy = Math.floor(i / cols);
+        const x = (cx + 1) * sx + rand(-4, 4);
+        const y = (cy + 1) * sy + rand(-4, 4);
+
+        molecules.push({
+          x,
+          y,
+          vx: rand(-0.35, 0.35),
+          vy: rand(-0.35, 0.35),
+          ax: 0,
+          ay: 0,
+          angle: rand(0, TAU),
+          spin: rand(-0.02, 0.02)
+        });
+      }
+    }
+
+    function applyInteractions() {
+      const n = molecules.length;
+      const repulsion = 700;
+      const attraction = 0.018;
+      const cutoff = 95;
+      const cutoff2 = cutoff * cutoff;
+
+      for (let i = 0; i < n; i++) {
+        molecules[i].ax = 0;
+        molecules[i].ay = 0;
+      }
+
+      for (let i = 0; i < n; i++) {
+        const a = molecules[i];
+        for (let j = i + 1; j < n; j++) {
+          const b = molecules[j];
+          let dx = b.x - a.x;
+          let dy = b.y - a.y;
+          const d2 = dx * dx + dy * dy;
+          if (d2 < 1 || d2 > cutoff2) continue;
+
+          const d = Math.sqrt(d2);
+          const inv = 1 / d;
+          dx *= inv;
+          dy *= inv;
+
+          const rep = repulsion / (d2 * d);
+          const att = attraction * d;
+          const f = att - rep;
+
+          const fx = dx * f;
+          const fy = dy * f;
+
+          a.ax += fx;
+          a.ay += fy;
+          b.ax -= fx;
+          b.ay -= fy;
+        }
+      }
+    }
+
+    function integrate() {
+      for (const m of molecules) {
+        const thermalKick = 0.05 * temperature;
+        m.vx += (m.ax + rand(-thermalKick, thermalKick)) * 0.16;
+        m.vy += (m.ay + rand(-thermalKick, thermalKick)) * 0.16;
+
+        const drag = 0.993 - 0.04 * (temperature - 1) / 3;
+        m.vx *= drag;
+        m.vy *= drag;
+
+        m.x += m.vx;
+        m.y += m.vy;
+        m.angle += m.spin + rand(-0.01, 0.01) * temperature;
+
+        if (m.x < O_RADIUS) {
+          m.x = O_RADIUS;
+          m.vx *= -0.95;
+        } else if (m.x > width - O_RADIUS) {
+          m.x = width - O_RADIUS;
+          m.vx *= -0.95;
+        }
+
+        if (m.y < O_RADIUS) {
+          m.y = O_RADIUS;
+          m.vy *= -0.95;
+        } else if (m.y > height - O_RADIUS) {
+          m.y = height - O_RADIUS;
+          m.vy *= -0.95;
+        }
+      }
+    }
+
+    function drawBackgroundField() {
+      ctx.save();
+      ctx.globalAlpha = 0.26;
+      const g = ctx.createRadialGradient(width * 0.5, height * 0.5, 30, width * 0.5, height * 0.5, Math.max(width, height) * 0.7);
+      g.addColorStop(0, "#5ec9ff");
+      g.addColorStop(1, "#0a1f34");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, width, height);
+      ctx.restore();
+    }
+
+    function drawMolecule(m) {
+      const c = Math.cos(m.angle);
+      const s = Math.sin(m.angle);
+
+      const h1x = m.x + c * BOND_LEN - s * (BOND_LEN * 0.1);
+      const h1y = m.y + s * BOND_LEN + c * (BOND_LEN * 0.1);
+
+      const ca = Math.cos(m.angle + BOND_ANGLE * 2);
+      const sa = Math.sin(m.angle + BOND_ANGLE * 2);
+      const h2x = m.x + ca * BOND_LEN;
+      const h2y = m.y + sa * BOND_LEN;
+
+      ctx.strokeStyle = "rgba(255,255,255,0.7)";
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(m.x, m.y);
+      ctx.lineTo(h1x, h1y);
+      ctx.moveTo(m.x, m.y);
+      ctx.lineTo(h2x, h2y);
+      ctx.stroke();
+
+      ctx.fillStyle = "#ff6b6b";
+      ctx.beginPath();
+      ctx.arc(m.x, m.y, O_RADIUS, 0, TAU);
+      ctx.fill();
+
+      ctx.fillStyle = "#f8fafc";
+      ctx.beginPath();
+      ctx.arc(h1x, h1y, H_RADIUS, 0, TAU);
+      ctx.arc(h2x, h2y, H_RADIUS, 0, TAU);
+      ctx.fill();
+    }
+
+    function draw() {
+      ctx.clearRect(0, 0, width, height);
+      drawBackgroundField();
+      for (const m of molecules) drawMolecule(m);
+
+      ctx.fillStyle = "rgba(255,255,255,0.85)";
+      ctx.font = "12px Avenir Next, sans-serif";
+      ctx.fillText(`Molecules: ${molecules.length}`, 12, 20);
+      ctx.fillText(`Temperature: ${temperature.toFixed(2)}`, 12, 38);
+    }
+
+    function animate() {
+      if (!paused) {
+        applyInteractions();
+        integrate();
+      }
+      draw();
+      requestAnimationFrame(animate);
+    }
+
+    countInput.addEventListener("input", () => {
+      targetCount = Number(countInput.value);
+      countValue.textContent = String(targetCount);
+    });
+
+    tempInput.addEventListener("input", () => {
+      temperature = Number(tempInput.value);
+      tempValue.textContent = temperature.toFixed(2);
+    });
+
+    resetBtn.addEventListener("click", () => {
+      initMolecules(targetCount);
+    });
+
+    pauseBtn.addEventListener("click", () => {
+      paused = !paused;
+      pauseBtn.textContent = paused ? "Resume" : "Pause";
+    });
+
+    let resizeQueued = false;
+    window.addEventListener("resize", () => {
+      if (!resizeQueued) {
+        resizeQueued = true;
+        requestAnimationFrame(() => {
+          resize();
+          resizeQueued = false;
+        });
+      }
+    });
+
+    function reconcileCount() {
+      if (molecules.length === targetCount) return;
+      if (molecules.length < targetCount) {
+        const toAdd = targetCount - molecules.length;
+        for (let i = 0; i < toAdd; i++) {
+          molecules.push({
+            x: rand(20, width - 20),
+            y: rand(20, height - 20),
+            vx: rand(-0.4, 0.4),
+            vy: rand(-0.4, 0.4),
+            ax: 0,
+            ay: 0,
+            angle: rand(0, TAU),
+            spin: rand(-0.02, 0.02)
+          });
+        }
+      } else {
+        molecules.length = targetCount;
+      }
+    }
+
+    setInterval(reconcileCount, 160);
+
+    resize();
+    initMolecules(targetCount);
+    animate();
+  </script>
+</body>
+</html>
